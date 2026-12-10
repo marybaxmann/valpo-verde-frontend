@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ArbolInventario } from "../../types/inventory";
-import { descargarPlacasQr, descargarQrArbol, type OpcionesQrArbol } from "../../api/projects";
+import { descargarQrArbol, type OpcionesQrArbol } from "../../api/projects";
+import { crearZip, type ArchivoZip } from "../../lib/zip";
 import { Icon } from "../Icons";
 
 /**
@@ -9,7 +10,8 @@ import { Icon } from "../Icons";
  * una fila por árbol con su placa y, a la derecha, la vista previa de la
  * placa elegida. Solo datos reales de B1: el `qr_token` (que B1 entrega
  * solo al Usuario municipal) y el ciclo de vida, que decide si el árbol
- * entra al PDF (el backend genera una placa por árbol activo, CC-062).
+ * tiene placa (una por árbol activo, CC-062). «Descargar todos» baja un ZIP
+ * con el SVG de cada árbol activo (antes, un PDF de placas).
  * No hay escaneos, reportes por placa ni estado de la placa: esos datos no
  * existen (auditoría de Conecta, decisiones pendientes). El QR lo arma
  * siempre el backend con su dirección pública: la vista previa muestra el
@@ -34,16 +36,40 @@ function guardar(blob: Blob, nombre: string) {
 export function PlacasQr({ projectId, arboles, municipal }: { projectId: string; arboles: ArbolInventario[]; municipal: boolean }) {
   const [elegido, setElegido] = useState<string>("");
   const [descargando, setDescargando] = useState(false);
-  const [errorPdf, setErrorPdf] = useState<string | null>(null);
+  const [listos, setListos] = useState(0);
+  const [errorTodos, setErrorTodos] = useState<string | null>(null);
   const arbol = arboles.find((a) => a.id === elegido) ?? arboles[0] ?? null;
 
-  async function descargarPlacas() {
+  const conPlaca = arboles.filter((a) => a.estado_ciclo_vida === "activo");
+
+  /** Un SVG por árbol activo, juntos en un ZIP. Si alguno falla no se baja nada, para no entregar un lote incompleto. */
+  async function descargarTodos() {
     setDescargando(true);
-    setErrorPdf(null);
+    setListos(0);
+    setErrorTodos(null);
+    const archivos: ArchivoZip[] = [];
+    let siguiente = 0;
+    let detener = false;
+    const trabajador = async () => {
+      while (!detener && siguiente < conPlaca.length) {
+        const i = siguiente++;
+        const a = conPlaca[i];
+        try {
+          const pedir = () => descargarQrArbol(projectId, a.id, { formato: "svg", lado_mm: lado });
+          const blob = await pedir().catch(pedir); // un reintento: son cientos de pedidos y la red puede fallar
+          archivos[i] = { nombre: `qr-${a.tree_code}.svg`, datos: new Uint8Array(await blob.arrayBuffer()) };
+          setListos((n) => n + 1);
+        } catch (err: unknown) {
+          detener = true;
+          throw new Error(`No se pudo generar el QR de ${a.tree_code}${err instanceof Error ? `: ${err.message.replace(/\.+$/, "")}` : ""}. No se descargó ningún archivo.`);
+        }
+      }
+    };
     try {
-      guardar(await descargarPlacasQr(projectId), "placas-qr.pdf");
+      await Promise.all(Array.from({ length: 4 }, trabajador));
+      guardar(crearZip(archivos), "qr-arboles-svg.zip");
     } catch (err: unknown) {
-      setErrorPdf(err instanceof Error ? err.message : "No se pudo generar el PDF de placas.");
+      setErrorTodos(err instanceof Error ? err.message : "No se pudieron descargar los QR.");
     } finally {
       setDescargando(false);
     }
@@ -101,14 +127,14 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
         <div className="sivu-placas__head">
           <h2>{arboles.length} árboles · una placa por árbol activo</h2>
           {municipal && (
-            <button type="button" className="btn btn-primary" onClick={descargarPlacas} disabled={descargando}>
-              <Icon name="download" size={15} /> {descargando ? "Generando PDF…" : "Descargar placas (PDF)"}
+            <button type="button" className="btn btn-primary" onClick={descargarTodos} disabled={descargando || conPlaca.length === 0} title={`Un SVG por árbol, de ${lado} mm de lado, en un archivo ZIP`}>
+              <Icon name="download" size={15} /> {descargando ? `Generando ${listos} de ${conPlaca.length}…` : "Descargar todos los QR (SVG)"}
             </button>
           )}
         </div>
-        {errorPdf && (
+        {errorTodos && (
           <p className="sivu-state sivu-state--error" role="alert">
-            <Icon name="alert" size={13} /> {errorPdf}
+            <Icon name="alert" size={13} /> {errorTodos}
           </p>
         )}
         <div className="sivu-placas__scroll">
@@ -118,7 +144,7 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
                 <th>Placa</th>
                 <th>Árbol</th>
                 <th>Ubicación</th>
-                <th>En el PDF</th>
+                <th>QR</th>
               </tr>
             </thead>
             <tbody>
@@ -138,7 +164,7 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
                     </td>
                     <td className="sivu-placas__place">{a.ubicacion_descriptiva ?? a.sector ?? "—"}</td>
                     <td>
-                      <span className={`sivu-placas__pill ${activo ? "is-on" : ""}`}>{activo ? "Incluida" : "No incluida"}</span>
+                      <span className={`sivu-placas__pill ${activo ? "is-on" : ""}`}>{activo ? "Con QR" : "Sin QR"}</span>
                     </td>
                   </tr>
                 );
@@ -156,7 +182,7 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
               <h2>Vista previa de la placa</h2>
             </div>
             <span className={`sivu-placas__pill ${arbol.estado_ciclo_vida === "activo" ? "is-on" : ""}`}>
-              {arbol.estado_ciclo_vida === "activo" ? "En el PDF" : "Fuera del PDF"}
+              {arbol.estado_ciclo_vida === "activo" ? "Con QR" : "Sin QR"}
             </span>
           </div>
 
@@ -169,7 +195,7 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
               <div className="sivu-placa__qr sivu-placa__qr--cargando" role="status" aria-label="Generando el código QR" />
             ) : (
               <div className="sivu-placa__qr" aria-hidden="true">
-                <small>{municipal ? "Sin placa: el árbol no está activo" : "El código se imprime en el PDF"}</small>
+                <small>{municipal ? "Sin placa: el árbol no está activo" : "Solo el Usuario municipal ve el QR"}</small>
               </div>
             )}
             <div className="sivu-placa__info">
@@ -181,7 +207,7 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
           </div>
 
           {arbol.estado_ciclo_vida !== "activo" && (
-            <p className="sivu-state">Este árbol no está activo: el PDF no le genera placa.</p>
+            <p className="sivu-state">Este árbol no está activo: no se le genera placa.</p>
           )}
 
           {errorQr && (
@@ -237,7 +263,7 @@ export function PlacasQr({ projectId, arboles, municipal }: { projectId: string;
               </Link>
             </div>
           ) : (
-            <p className="sivu-state">Solo el Usuario municipal ve el código de la placa y descarga el PDF (CC-062).</p>
+            <p className="sivu-state">Solo el Usuario municipal ve el código de la placa y descarga los QR (CC-062).</p>
           )}
         </aside>
       )}

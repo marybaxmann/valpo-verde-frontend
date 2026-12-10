@@ -67,11 +67,6 @@ export function previewSector(archivo: Omit<GeometriaSectorArchivo, "indicesSele
     .then((res) => res.data);
 }
 
-/** PDF con las placas QR de los árboles activos (solo Usuario municipal; CC-062). */
-export function descargarPlacasQr(projectId: string): Promise<Blob> {
-  return api.blob(`/api/sivu/projects/${encodeURIComponent(projectId)}/placas-qr`);
-}
-
 /** Medidas (mm) y forma del QR individual para 3D; ver GET .../trees/:treeId/qr. */
 export interface OpcionesQrArbol {
   formato: "svg" | "stl";
